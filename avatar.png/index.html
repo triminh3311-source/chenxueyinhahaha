@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>NEON STRIKER - Custom Avatar</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #050505;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none;
+        }
+        canvas { display: block; }
+        #ui-layer {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none;
+            display: flex; flex-direction: column; justify-content: space-between;
+            padding: 20px; box-sizing: border-box;
+        }
+        .score { color: #0ff; font-size: 24px; font-weight: bold; text-shadow: 0 0 10px #0ff; }
+        .health-bar-container {
+            width: 200px; height: 10px; background: rgba(255, 255, 255, 0.1);
+            border: 1px solid #333; margin-top: 10px;
+        }
+        .health-bar {
+            width: 100%; height: 100%; background: #0f0;
+            box-shadow: 0 0 8px #0f0; transition: width 0.2s;
+        }
+        #start-screen, #game-over-screen {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            background: rgba(0, 0, 0, 0.7); z-index: 10; pointer-events: auto; cursor: pointer;
+        }
+        h1 {
+            color: #fff; font-size: 60px; margin: 0; text-transform: uppercase;
+            letter-spacing: 5px; text-shadow: 0 0 20px #f0f;
+            background: linear-gradient(to bottom, #fff, #aaa);
+            -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+        }
+        p { color: #aaa; font-size: 18px; margin-top: 10px; }
+        .blink { animation: blinker 1.5s linear infinite; }
+        @keyframes blinker { 50% { opacity: 0; } }
+        .hidden { display: none !important; }
+        
+        /* 添加一个文件上传提示，如果图片没加载出来 */
+        #img-tip {
+            font-size: 14px; color: #ff0; margin-top: 20px; text-align: center;
+            border: 1px dashed #555; padding: 10px; background: rgba(0,0,0,0.5);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div>
+            <div class="score">SCORE: <span id="score-val">0</span></div>
+            <div class="health-bar-container">
+                <div id="health-val" class="health-bar"></div>
+            </div>
+        </div>
+    </div>
+
+    <div id="start-screen">
+        <h1>Neon Striker</h1>
+        <p class="blink">CLICK TO START</p>
+        <div id="img-tip">
+            请确保你的图片命名为 <strong>avatar.png</strong><br>
+            并与此网页放在同一文件夹下
+        </div>
+    </div>
+
+    <div id="game-over-screen" class="hidden">
+        <h1 style="font-size: 40px; text-shadow: 0 0 20px #f00;">MISSION FAILED</h1>
+        <p class="score">FINAL SCORE: <span id="final-score">0</span></p>
+        <p class="blink">CLICK TO RETRY</p>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+/**
+ * NEON STRIKER - Avatar Edition
+ */
+
+const CONFIG = {
+    PLAYER_SPEED: 400,
+    PLAYER_FIRE_RATE: 0.1,
+    BULLET_SPEED: 800,
+    ENEMY_SPAWN_RATE: 1.2,
+    COLORS: {
+        PLAYER: '#0ff', PLAYER_BULLET: '#ff0', ENEMY_BASIC: '#f0f',
+        ENEMY_CHASER: '#f00', ENEMY_BULLET: '#fa0', PARTICLE: '#fff'
+    }
+};
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+let width, height;
+let lastTime = 0;
+let score = 0;
+let isGameOver = false;
+let isPlaying = false;
+let gameDifficulty = 1;
+
+const input = { keys: {}, x: 0, y: 0, isMouseDown: false, useMouse: false };
+
+// --- 加载头像 ---
+const playerSprite = new Image();
+// 这里直接引用你保存的文件名
+playerSprite.src = 'avatar.png'; 
+
+// --- 工具函数 ---
+const rnd = (min, max) => Math.random() * (max - min) + min;
+const lerp = (a, b, t) => a + (b - a) * t;
+const dist = (x1, y1, x2, y2) => Math.hypot(x2 - x1, y2 - y1);
+
+const ScreenShake = {
+    duration: 0, intensity: 0,
+    update(dt) { if (this.duration > 0) { this.duration -= dt; const dx = (Math.random() - 0.5) * this.intensity; const dy = (Math.random() - 0.5) * this.intensity; ctx.save(); ctx.translate(dx, dy); } },
+    end() { if (this.duration > 0) { ctx.restore(); } },
+    trigger(amount, time) { this.intensity = amount; this.duration = time; }
+};
+
+// --- 实体类 ---
+class Entity {
+    constructor(x, y) { this.x = x; this.y = y; this.markedForDeletion = false; }
+    update(dt) {} draw(ctx) {}
+}
+
+class Star extends Entity {
+    constructor() { super(rnd(0, width), rnd(0, height)); this.size = rnd(0.5, 2); this.speed = rnd(20, 100); this.alpha = rnd(0.2, 0.8); }
+    update(dt) { this.y += this.speed * dt; if (this.y > height) { this.y = 0; this.x = rnd(0, width); } }
+    draw(ctx) { ctx.fillStyle = `rgba(255, 255, 255, ${this.alpha})`; ctx.beginPath(); ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2); ctx.fill(); }
+}
+
+class Particle extends Entity {
+    constructor(x, y, color, speed, size, life) { super(x, y); const angle = rnd(0, Math.PI * 2); this.vx = Math.cos(angle) * speed; this.vy = Math.sin(angle) * speed; this.color = color; this.life = life; this.maxLife = life; this.size = size; this.decay = rnd(0.9, 0.98); }
+    update(dt) { this.x += this.vx * dt; this.y += this.vy * dt; this.vx *= this.decay; this.vy *= this.decay; this.life -= dt; if (this.life <= 0) this.markedForDeletion = true; }
+    draw(ctx) { ctx.globalAlpha = this.life / this.maxLife; ctx.fillStyle = this.color; ctx.beginPath(); ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1; }
+}
+
+class Bullet extends Entity {
+    constructor(x, y, vx, vy, isEnemy = false) { super(x, y); this.vx = vx; this.vy = vy; this.isEnemy = isEnemy; this.radius = isEnemy ? 4 : 3; this.color = isEnemy ? CONFIG.COLORS.ENEMY_BULLET : CONFIG.COLORS.PLAYER_BULLET; this.trail = []; }
+    update(dt) { this.x += this.vx * dt; this.y += this.vy * dt; this.trail.push({x: this.x, y: this.y}); if (this.trail.length > 5) this.trail.shift(); if (this.y < -50 || this.y > height + 50 || this.x < -50 || this.x > width + 50) { this.markedForDeletion = true; } }
+    draw(ctx) { ctx.shadowBlur = 10; ctx.shadowColor = this.color; ctx.fillStyle = this.color; ctx.beginPath(); ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2); ctx.fill(); ctx.beginPath(); ctx.strokeStyle = this.color; ctx.lineWidth = 2; if(this.trail.length > 1) { ctx.moveTo(this.trail[0].x, this.trail[0].y); for(let p of this.trail) ctx.lineTo(p.x, p.y); ctx.stroke(); } ctx.shadowBlur = 0; }
+}
+
+class Enemy extends Entity {
+    constructor(type) { super(rnd(20, width - 20), -50); this.type = type; this.radius = 15; this.hp = 1; if (type === 1) { this.color = CONFIG.COLORS.ENEMY_CHASER; this.speed = 150; this.hp = 2; this.radius = 18; } else if (type === 2) { this.color = '#a0f'; this.speed = 80; this.hp = 3; this.radius = 22; this.shootTimer = 0; } else { this.color = CONFIG.COLORS.ENEMY_BASIC; this.speed = 100; } this.vx = 0; this.vy = this.speed; this.wobble = rnd(0, Math.PI * 2); }
+    update(dt, player) { this.wobble += dt * 2; if (this.type === 0) { this.x += Math.sin(this.wobble) * 1; this.y += this.vy * dt; } else if (this.type === 1) { const angle = Math.atan2(player.y - this.y, player.x - this.x); this.vx = Math.cos(angle) * this.speed; this.vy = Math.sin(angle) * this.speed; this.x += this.vx * dt; this.y += this.vy * dt; } else if (this.type === 2) { this.y += this.vy * dt; this.shootTimer += dt; if (this.shootTimer > 1.5) { this.shootTimer = 0; const angle = Math.atan2(player.y - this.y, player.x - this.x); entities.push(new Bullet(this.x, this.y, Math.cos(angle)*300, Math.sin(angle)*300, true)); } } if (this.y > height + 50) this.markedForDeletion = true; }
+    draw(ctx) { ctx.shadowBlur = 15; ctx.shadowColor = this.color; ctx.strokeStyle = this.color; ctx.lineWidth = 3; ctx.beginPath(); if (this.type === 1) { ctx.moveTo(this.x, this.y - this.radius); ctx.lineTo(this.x + this.radius, this.y); ctx.lineTo(this.x, this.y + this.radius); ctx.lineTo(this.x - this.radius, this.y); } else if (this.type === 2) { ctx.arc(this.x, this.y, this.radius, 0, Math.PI*2); } else { ctx.moveTo(this.x, this.y + this.radius); ctx.lineTo(this.x, this.y - this.radius); ctx.lineTo(this.x - this.radius/2, this.y + this.radius/2); ctx.lineTo(this.x + this.radius/2, this.y + this.radius/2); } ctx.closePath(); ctx.stroke(); ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(this.x, this.y, this.radius * 0.4, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0; }
+    takeDamage(amt) { this.hp -= amt; if (this.hp <= 0) { this.markedForDeletion = true; createExplosion(this.x, this.y, this.color, 10); ScreenShake.trigger(5, 0.1); addScore(this.type === 0 ? 100 : this.type === 1 ? 200 : 300); } }
+}
+
+// --- 玩家类 (Avatar 优化版) ---
+class Player extends Entity {
+    constructor() {
+        super(width / 2, height - 100);
+        this.radius = 25; // 半径增大，因为头像是圆的
+        this.size = 60;   // 头像绘制直径
+        this.speed = CONFIG.PLAYER_SPEED;
+        this.fireTimer = 0;
+        this.maxHp = 100;
+        this.hp = this.maxHp;
+        this.invulnerableTime = 0;
+    }
+
+    update(dt) {
+        let dx = 0, dy = 0;
+        if (input.keys['ArrowUp'] || input.keys['w']) dy = -1;
+        if (input.keys['ArrowDown'] || input.keys['s']) dy = 1;
+        if (input.keys['ArrowLeft'] || input.keys['a']) dx = -1;
+        if (input.keys['ArrowRight'] || input.keys['d']) dx = 1;
+
+        if (input.useMouse) {
+            const targetX = input.x;
+            const targetY = input.y - 50; 
+            this.x = lerp(this.x, targetX, dt * 10);
+            this.y = lerp(this.y, targetY, dt * 10);
+        } else {
+            if (dx !== 0 || dy !== 0) {
+                const len = Math.hypot(dx, dy);
+                dx /= len; dy /= len;
+                this.x += dx * this.speed * dt;
+                this.y += dy * this.speed * dt;
+            }
+        }
+        this.x = Math.max(this.radius, Math.min(width - this.radius, this.x));
+        this.y = Math.max(this.radius, Math.min(height - this.radius, this.y));
+
+        this.fireTimer -= dt;
+        if (this.fireTimer <= 0) {
+            this.fireTimer = CONFIG.PLAYER_FIRE_RATE;
+            // 子弹从头像两侧发出
+            entities.push(new Bullet(this.x - 20, this.y, 0, -CONFIG.BULLET_SPEED));
+            entities.push(new Bullet(this.x + 20, this.y, 0, -CONFIG.BULLET_SPEED));
+        }
+
+        if (this.invulnerableTime > 0) this.invulnerableTime -= dt;
+
+        if (Math.random() > 0.4) {
+            particles.push(new Particle(this.x + rnd(-10, 10), this.y + 25, '#0ff', 100, rnd(1,3), 0.3));
+        }
+    }
+
+    draw(ctx) {
+        if (this.invulnerableTime > 0 && Math.floor(Date.now() / 100) % 2 === 0) return;
+
+        ctx.save();
+        ctx.translate(this.x, this.y);
+
+        // 1. 绘制发光光环
+        ctx.shadowBlur = 20;
+        ctx.shadowColor = CONFIG.COLORS.PLAYER;
+        ctx.strokeStyle = '#0ff';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+        ctx.stroke();
+        
+        // 2. 绘制头像 (圆形遮罩)
+        // 即使你的图片是方形的，这里也会自动切成圆形
+        ctx.beginPath();
+        ctx.arc(0, 0, this.radius - 2, 0, Math.PI * 2); // 稍微小一点，留出边框
+        ctx.clip(); // 裁剪！之后的绘制只会显示在圆内
+
+        try {
+            // 绘制图片铺满圆形区域
+            ctx.drawImage(playerSprite, -this.radius, -this.radius, this.radius * 2, this.radius * 2);
+        } catch(e) {
+            // 如果图片还没加载好，画个圆代替
+            ctx.fillStyle = '#666';
+            ctx.fill();
+        }
+
+        ctx.restore();
+    }
+
+    takeDamage(amt) {
+        if (this.invulnerableTime > 0) return;
+        this.hp -= amt;
+        this.invulnerableTime = 1.5;
+        ScreenShake.trigger(10, 0.3);
+        updateHealthUI();
+        createExplosion(this.x, this.y, '#f00', 20);
+        if (this.hp <= 0) gameOver();
+    }
+}
+
+// --- 游戏循环 ---
+let entities = [], particles = [], stars = [];
+let player, enemySpawnTimer = 0;
+
+function init() {
+    resize();
+    window.addEventListener('resize', resize);
+    for(let i=0; i<50; i++) stars.push(new Star());
+    window.addEventListener('keydown', e => input.keys[e.key] = true);
+    window.addEventListener('keyup', e => input.keys[e.key] = false);
+    ['mousemove', 'touchmove'].forEach(evt => {
+        window.addEventListener(evt, e => {
+            input.useMouse = true; input.isMouseDown = true;
+            const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+            const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+            input.x = clientX; input.y = clientY;
+        }, {passive: false});
+    });
+    window.addEventListener('mousedown', () => input.isMouseDown = true);
+    window.addEventListener('mouseup', () => input.isMouseDown = false);
+    document.getElementById('start-screen').addEventListener('click', startGame);
+    document.getElementById('game-over-screen').addEventListener('click', startGame);
+    window.addEventListener('keydown', e => { if (e.key.toLowerCase() === 'r' && !isPlaying) startGame(); });
+    loop();
+}
+
+function startGame() {
+    if (isPlaying) return;
+    entities = []; particles = []; score = 0; gameDifficulty = 1; isGameOver = false; isPlaying = true;
+    document.getElementById('start-screen').classList.add('hidden');
+    document.getElementById('game-over-screen').classList.add('hidden');
+    document.getElementById('score-val').innerText = '0';
+    player = new Player();
+    updateHealthUI();
+    lastTime = performance.now();
+}
+
+function gameOver() { isPlaying = false; isGameOver = true; document.getElementById('game-over-screen').classList.remove('hidden'); document.getElementById('final-score').innerText = Math.floor(score); }
+function resize() { width = window.innerWidth; height = window.innerHeight; canvas.width = width; canvas.height = height; }
+function createExplosion(x, y, color, count) { for (let i = 0; i < count; i++) particles.push(new Particle(x, y, color, rnd(50, 200), rnd(1, 4), rnd(0.5, 1.0))); }
+function addScore(val) { score += val; document.getElementById('score-val').innerText = Math.floor(score); gameDifficulty = 1 + (score / 5000); }
+function updateHealthUI() { const pct = Math.max(0, (player.hp / player.maxHp) * 100); document.getElementById('health-val').style.width = `${pct}%`; if(pct < 30) document.getElementById('health-val').style.background = '#f00'; else document.getElementById('health-val').style.background = '#0f0'; }
+
+function update(dt) {
+    if (!isPlaying) { stars.forEach(star => star.update(dt)); return; }
+    ScreenShake.update(dt);
+    enemySpawnTimer -= dt;
+    if (enemySpawnTimer <= 0) {
+        enemySpawnTimer = CONFIG.ENEMY_SPAWN_RATE / gameDifficulty;
+        const r = Math.random(); let type = 0; if (r > 0.7) type = 1; if (r > 0.9) type = 2; entities.push(new Enemy(type));
+    }
+    player.update(dt);
+    stars.forEach(star => star.update(dt));
+    particles.forEach(p => p.update(dt));
+    entities.forEach(e => e.update(dt, player));
+    const enemyBullets = entities.filter(e => e instanceof Bullet && e.isEnemy);
+    const playerBullets = entities.filter(e => e instanceof Bullet && !e.isEnemy);
+    const enemies = entities.filter(e => e instanceof Enemy);
+    for (let b of playerBullets) {
+        for (let e of enemies) {
+            if (dist(b.x, b.y, e.x, e.y) < b.radius + e.radius) {
+                b.markedForDeletion = true; e.takeDamage(1); createExplosion(b.x, b.y, '#fff', 3); break;
+            }
+        }
+    }
+    const hazards = [...enemies, ...enemyBullets];
+    for (let h of hazards) {
+        if (dist(h.x, h.y, player.x, player.y) < h.radius + player.radius) {
+            if (h instanceof Bullet) h.markedForDeletion = true; else h.takeDamage(10);
+            player.takeDamage(20); createExplosion(player.x, player.y, '#ff0', 5);
+        }
+    }
+    entities = entities.filter(e => !e.markedForDeletion);
+    particles = particles.filter(p => !p.markedForDeletion);
+}
+
+function draw() {
+    ctx.fillStyle = '#050505';
+    ctx.fillRect(0, 0, width, height);
+    stars.forEach(s => s.draw(ctx));
+    if (!isPlaying) return;
+    ctx.globalCompositeOperation = 'lighter';
+    particles.forEach(p => p.draw(ctx));
+    entities.forEach(e => e.draw(ctx));
+    player.draw(ctx);
+    ctx.globalCompositeOperation = 'source-over';
+    ScreenShake.end();
+}
+
+function loop() {
+    const now = performance.now();
+    const dt = Math.min((now - lastTime) / 1000, 0.1);
+    lastTime = now;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+}
+
+init();
+
+</script>
+</body>
+</html>
